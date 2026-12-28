@@ -39,7 +39,13 @@ private struct WebViewContainer: UIViewRepresentable {
         var base = config.baseURL.trimmingCharacters(in: .whitespaces)
         if !base.hasPrefix("http://") && !base.hasPrefix("https://") { base = "http://" + base }
         while base.hasSuffix("/") { base.removeLast() }
-        guard let url = URL(string: base) else { return }
+        guard var comps = URLComponents(string: base) else { return }
+        if !config.password.isEmpty {
+            // Kimlik bilgisini adrese gom: sayfanin API cagrilari da ayni kimlikle gitsin
+            comps.user = config.username
+            comps.password = config.password
+        }
+        guard let url = comps.url else { return }
         webView.load(URLRequest(url: url))
     }
 
