@@ -73,6 +73,7 @@ final class OpenCodeAPI {
 
     private func request(path: String, method: String, body: Data? = nil) throws -> URLRequest {
         var base = config.baseURL.trimmingCharacters(in: .whitespaces)
+        if !base.hasPrefix("http://") && !base.hasPrefix("https://") { base = "http://" + base }
         while base.hasSuffix("/") { base.removeLast() }
         guard let url = URL(string: base + path) else { throw APIError.badURL }
         var req = URLRequest(url: url)

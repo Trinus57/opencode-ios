@@ -37,6 +37,7 @@ private struct WebViewContainer: UIViewRepresentable {
 
     func load(_ webView: WKWebView) {
         var base = config.baseURL.trimmingCharacters(in: .whitespaces)
+        if !base.hasPrefix("http://") && !base.hasPrefix("https://") { base = "http://" + base }
         while base.hasSuffix("/") { base.removeLast() }
         guard let url = URL(string: base) else { return }
         webView.load(URLRequest(url: url))
