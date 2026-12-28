@@ -10,6 +10,14 @@ GitHub Actions (macos-15) ile imzasız IPA üretilir:
 
 IPA'yı indirip iloader / AltStore ile ücretsiz Apple ID ile imzalayıp kurabilirsin.
 
-## Not
+## Web API + Web Arayüzü
 
-Bu bir arayüz demosudur; gerçek model yanıtları üretmez, mesajlar yerel demo yanıtlarıyla cevaplanır.
+Uygulama OpenCode sunucusunun `/api/*` uçlarını kullanır (oturum listesi, mesaj gönderme) ve içinde sunucunun web arayüzünü WebView ile açabilir.
+
+PC tarafında (telefon aynı Wi-Fi'da olmalı):
+
+```bash
+OPENCODE_SERVER_PASSWORD=<parola> opencode serve --hostname 0.0.0.0 --port 4096
+```
+
+Uygulama içindeki ayarlardan sunucu adresini, kullanıcı adını (`opencode`) ve parolayı gir. Bağlantı yoksa uygulama demo modunda çalışır.

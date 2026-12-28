@@ -30,6 +30,7 @@ private struct ChatMessage: Identifiable {
 
 private struct Session: Identifiable {
     let id = UUID()
+    var remoteID: String? = nil
     var title: String
     var usage: String
     var messages: [ChatMessage]
@@ -75,6 +76,16 @@ struct ContentView: View {
     @State private var draft: String = ""
     @State private var showSidebar = false
     @State private var replyTask: Task<Void, Never>?
+    @State private var serverURL: String = UserDefaults.standard.string(forKey: "oc_server_url") ?? "http://192.168.1.105:4096"
+    @State private var serverUser: String = UserDefaults.standard.string(forKey: "oc_server_user") ?? "opencode"
+    @State private var serverPass: String = UserDefaults.standard.string(forKey: "oc_server_pass") ?? ""
+    @State private var connected = false
+    @State private var showSettings = false
+    @State private var showWeb = false
+
+    private var config: ServerConfig {
+        ServerConfig(baseURL: serverURL, username: serverUser, password: serverPass)
+    }
 
     private var active: Session {
         sessions.first(where: { $0.id == activeID }) ?? sessions[0]
@@ -100,6 +111,16 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .task { await connect() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(serverURL: $serverURL, serverUser: $serverUser, serverPass: $serverPass) {
+                saveConfig()
+                Task { await connect() }
+            }
+        }
+        .sheet(isPresented: $showWeb) {
+            WebInterfaceView(config: config)
+        }
     }
 
     // MARK: Ust cubuklar
@@ -154,7 +175,7 @@ struct ContentView: View {
     private func sessionPill(_ s: Session) -> some View {
         let isActive = s.id == activeID
         return Button {
-            activeID = s.id
+            selectSession(s)
         } label: {
             HStack(spacing: 6) {
                 Text("T")
@@ -214,6 +235,9 @@ struct ContentView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Color.ocSecondary)
             Spacer()
+            Circle()
+                .fill(connected ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
             Image(systemName: "arrow.counterclockwise.circle")
                 .font(.system(size: 14))
                 .foregroundStyle(Color.ocSecondary)
@@ -402,6 +426,20 @@ struct ContentView: View {
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.ocPill))
 
+            Button { showWeb = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "globe").font(.system(size: 13, weight: .medium))
+                    Text("Web Arayüzü").font(.system(size: 14))
+                    Spacer()
+                    Circle().fill(connected ? Color.green : Color.orange).frame(width: 7, height: 7)
+                }
+                .foregroundStyle(Color.ocText)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.ocPill))
+            }
+            .buttonStyle(.plain)
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("OTURUMLAR")
                     .font(.system(size: 10, weight: .semibold))
@@ -409,7 +447,7 @@ struct ContentView: View {
                     .padding(.bottom, 2)
                 ForEach(sessions) { s in
                     Button {
-                        activeID = s.id
+                        selectSession(s)
                         withAnimation(.easeOut(duration: 0.2)) { showSidebar = false }
                     } label: {
                         HStack(spacing: 8) {
@@ -443,7 +481,10 @@ struct ContentView: View {
                     Text("OpenCode API").font(.system(size: 11)).foregroundStyle(Color.ocSecondary)
                 }
                 Spacer()
-                Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Color.ocSecondary)
+                Button { showSettings = true } label: {
+                    Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Color.ocSecondary)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.top, 10)
         }
@@ -455,15 +496,78 @@ struct ContentView: View {
     }
 
     // MARK: Eylemler
+    private func saveConfig() {
+        UserDefaults.standard.set(serverURL, forKey: "oc_server_url")
+        UserDefaults.standard.set(serverUser, forKey: "oc_server_user")
+        UserDefaults.standard.set(serverPass, forKey: "oc_server_pass")
+    }
+
+    private func connect() async {
+        guard config.isValid else { return }
+        let api = OpenCodeAPI(config: config)
+        do {
+            let remote = try await api.listSessions()
+            guard !remote.isEmpty else { connected = true; return }
+            await MainActor.run {
+                connected = true
+                sessions = remote.map { r in
+                    Session(remoteID: r.id, title: r.title ?? "Oturum", usage: "·", messages: [])
+                }
+                if let first = sessions.first { activeID = first.id }
+            }
+            await loadRemoteMessages()
+        } catch {
+            await MainActor.run { connected = false }
+        }
+    }
+
+    private func selectSession(_ s: Session) {
+        activeID = s.id
+        Task { await loadRemoteMessages() }
+    }
+
+    private func loadRemoteMessages() async {
+        guard connected, let remoteID = active.remoteID else { return }
+        let api = OpenCodeAPI(config: config)
+        guard let msgs = try? await api.listMessages(sessionID: remoteID) else { return }
+        let mapped = msgs.flatMap { $0.toChatMessages() }.compactMap { raw -> ChatMessage? in
+            let parts = raw.split(separator: "\t", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return nil }
+            switch parts[0] {
+            case "user": return ChatMessage(kind: .user(parts[1]))
+            case "thought": return ChatMessage(kind: .thought(parts[1]))
+            case "tool": return ChatMessage(kind: .tool("Çalıştırıldı", Int(parts[1]) ?? 0))
+            default: return ChatMessage(kind: .assistant(parts[1]))
+            }
+        }
+        await MainActor.run {
+            guard let i = sessions.firstIndex(where: { $0.id == activeID }) else { return }
+            sessions[i].messages = mapped
+        }
+    }
+
     private func newSession() {
-        let s = Session(
+        withAnimation(.easeOut(duration: 0.2)) { showSidebar = false }
+        let local = Session(
             title: "Yeni oturum",
             usage: "0",
             messages: [.init(kind: .assistant("Yeni oturum açıldı. Nasıl yardımcı olabilirim?"))]
         )
-        sessions.insert(s, at: 0)
-        activeID = s.id
-        withAnimation(.easeOut(duration: 0.2)) { showSidebar = false }
+        sessions.insert(local, at: 0)
+        activeID = local.id
+        guard connected else { return }
+        let api = OpenCodeAPI(config: config)
+        let localID = local.id
+        Task {
+            if let remote = try? await api.createSession() {
+                await MainActor.run {
+                    if let i = sessions.firstIndex(where: { $0.id == localID }) {
+                        sessions[i].remoteID = remote.id
+                        sessions[i].title = remote.title ?? "Yeni oturum"
+                    }
+                }
+            }
+        }
     }
 
     private func append(_ kind: MessageKind) {
@@ -477,6 +581,40 @@ struct ContentView: View {
         draft = ""
         append(.user(text))
         let sessionID = activeID
+
+        // Bagliysa gercek API'ye gonder
+        if connected, let remoteID = active.remoteID {
+            let api = OpenCodeAPI(config: config)
+            replyTask = Task { @MainActor in
+                do {
+                    let reply = try await api.sendMessage(sessionID: remoteID, text: text)
+                    guard !Task.isCancelled else { replyTask = nil; return }
+                    let mapped = reply.toChatMessages()
+                    if let i = sessions.firstIndex(where: { $0.id == sessionID }) {
+                        for raw in mapped {
+                            let parts = raw.split(separator: "\t", maxSplits: 1).map(String.init)
+                            guard parts.count == 2 else { continue }
+                            switch parts[0] {
+                            case "thought": sessions[i].messages.append(ChatMessage(kind: .thought(parts[1])))
+                            case "tool": sessions[i].messages.append(ChatMessage(kind: .tool("Çalıştırıldı", Int(parts[1]) ?? 0)))
+                            case "user": sessions[i].messages.append(ChatMessage(kind: .user(parts[1])))
+                            default: sessions[i].messages.append(ChatMessage(kind: .assistant(parts[1])))
+                            }
+                        }
+                        if mapped.isEmpty {
+                            sessions[i].messages.append(ChatMessage(kind: .assistant("(Sunucu boş yanıt döndü)")))
+                        }
+                    }
+                } catch {
+                    if let i = sessions.firstIndex(where: { $0.id == sessionID }) {
+                        sessions[i].messages.append(ChatMessage(kind: .assistant("Bağlantı hatası: \(error.localizedDescription). Ayarlardan sunucu adresini ve parolasını kontrol edin.")))
+                    }
+                }
+                replyTask = nil
+            }
+            return
+        }
+
         replyTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { replyTask = nil; return }
@@ -500,5 +638,51 @@ struct ContentView: View {
     private func stop() {
         replyTask?.cancel()
         replyTask = nil
+    }
+}
+
+// MARK: - Sunucu ayarlari
+private struct SettingsView: View {
+    @Binding var serverURL: String
+    @Binding var serverUser: String
+    @Binding var serverPass: String
+    var onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("OpenCode Sunucusu") {
+                    TextField("Sunucu adresi", text: $serverURL)
+                        .autocapitalization(.none)
+                        .keyboardType(.URL)
+                    TextField("Kullanıcı adı", text: $serverUser)
+                        .autocapitalization(.none)
+                }
+                Section("Kimlik Doğrulama") {
+                    SecureField("Parola (OPENCODE_SERVER_PASSWORD)", text: $serverPass)
+                }
+                Section {
+                    Text("PC'de `opencode serve --hostname 0.0.0.0 --port 4096` çalışıyor ve telefon aynı Wi-Fi'da olmalı. Adres örnek: http://192.168.1.105:4096")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Sunucu Ayarları")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Vazgeç") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Kaydet") {
+                        onSave()
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
